@@ -303,8 +303,8 @@ spec:
 
             oc delete all -l app=counter -n quarkusdroneshop-demo || true
             oc delete bc/counter -n quarkusdroneshop-demo || true
-            oc new-build --binary --name=counter --image=registry.access.redhat.com/ubi10/openjdk-21:1.24 -n quarkusdroneshop-demo || true
-            oc patch bc/counter -n quarkusdroneshop-demo --type=json -p '[{"op":"replace","path":"/spec/strategy/sourceStrategy/from","value":{"kind":"DockerImage","name":"registry.access.redhat.com/ubi10/openjdk-21:1.24"}}]'
+            oc new-build --binary --name=counter --image=registry.access.redhat.com/ubi10/openjdk-25:1.24 -n quarkusdroneshop-demo || true
+            oc patch bc/counter -n quarkusdroneshop-demo --type=json -p '[{"op":"replace","path":"/spec/strategy/sourceStrategy/from","value":{"kind":"DockerImage","name":"registry.access.redhat.com/ubi10/openjdk-25:1.24"}}]'
             oc start-build counter --from-dir=target/quarkus-app/ --follow -n quarkusdroneshop-demo
             oc new-app counter --name=counter --allow-missing-images -n quarkusdroneshop-demo
             KAFKA_URL=$(oc get configmap droneshop-config -n quarkusdroneshop-demo -o=jsonpath='{.data.KAFKA_BOOTSTRAP_URLS}')
