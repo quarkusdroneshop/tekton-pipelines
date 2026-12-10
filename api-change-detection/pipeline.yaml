@@ -1,0 +1,98 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: api-change-detection
+  namespace: quarkusdroneshop-cicd
+spec:
+  description: >
+    push / PR で OpenAPI・マイグレーションの変更を検知し、互換/非互換に分類して
+    承認フロー (LLM 再解析 → 承認 → セマンティック登録) へイベントを送る。
+    送信は finally で行い、検知失敗・非互換ブロック時も取りこぼさない。
+  params:
+    - name: app-name
+      type: string
+    - name: git-url
+      type: string
+    - name: git-revision
+      type: string
+      default: main
+    - name: git-before
+      type: string
+      description: 比較元コミット SHA (push の before)
+    - name: git-after
+      type: string
+      default: HEAD
+    - name: change-url
+      type: string
+      default: ""
+      description: PR / compare へのリンク
+    - name: spec-paths
+      type: string
+      default: "src/main/resources/META-INF/openapi.yaml,src/main/resources/openapi.yaml,openapi.yaml"
+    - name: fail-on-breaking
+      type: string
+      default: "false"
+      description: PR 検証では true。マージ後 (push) は false にして承認フローへ回す
+    - name: clone-depth
+      type: string
+      default: "50"
+    - name: dry-run
+      type: string
+      default: "false"
+      description: "true: 承認フローへ送信せず、イベントをログに出す"
+  workspaces:
+    - name: source
+  tasks:
+    - name: clone
+      taskRef:
+        name: git-clone
+      workspaces:
+        - name: output
+          workspace: source
+      params:
+        - name: url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.git-revision)
+        - name: depth
+          value: $(params.clone-depth)
+    - name: detect
+      runAfter: ["clone"]
+      taskRef:
+        name: api-change-detect
+      workspaces:
+        - name: source
+          workspace: source
+      params:
+        - name: APP_NAME
+          value: $(params.app-name)
+        - name: BASE_REVISION
+          value: $(params.git-before)
+        - name: HEAD_REVISION
+          value: $(params.git-after)
+        - name: REPO_URL
+          value: $(params.git-url)
+        - name: PR_URL
+          value: $(params.change-url)
+        - name: SPEC_PATHS
+          value: $(params.spec-paths)
+        - name: FAIL_ON_BREAKING
+          value: $(params.fail-on-breaking)
+        - name: PIPELINERUN_NAME
+          value: $(context.pipelineRun.name)
+  finally:
+    - name: notify
+      taskRef:
+        name: api-change-notify
+      workspaces:
+        - name: source
+          workspace: source
+      params:
+        - name: PIPELINE_STATUS
+          value: $(tasks.status)
+        - name: APP_NAME
+          value: $(params.app-name)
+        - name: PIPELINERUN_NAME
+          value: $(context.pipelineRun.name)
+        - name: DRY_RUN
+          value: $(params.dry-run)

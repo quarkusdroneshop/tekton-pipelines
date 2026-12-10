@@ -1,0 +1,110 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: api-change-notify
+  namespace: quarkusdroneshop-cicd
+  labels:
+    app.kubernetes.io/version: "0.1"
+  annotations:
+    tekton.dev/displayName: "API change notify"
+    tekton.dev/tags: openapi, approval, webhook
+spec:
+  description: >
+    api-change-detect が生成したイベント JSON を承認フロー (LLM 再解析 → 承認) の
+    エンドポイントへ送信する。Pipeline の finally で実行し、失敗時も取りこぼさない。
+    変更なし (none) の場合は送信しない。
+  params:
+    - name: PIPELINE_STATUS
+      type: string
+      default: ""
+      description: "tasks.status を渡す (Succeeded / Failed / Completed)"
+    - name: ENDPOINT_SECRET
+      type: string
+      default: approval-flow-endpoint
+      description: "送信先 URL を持つ Secret 名 (キー url 必須 / token 任意)"
+    - name: SKIP_WHEN_NONE
+      type: string
+      default: "true"
+    - name: APP_NAME
+      type: string
+      default: ""
+      description: 検知 Task が失敗してイベントが無いときに使うアプリ名
+    - name: PIPELINERUN_NAME
+      type: string
+      default: ""
+    - name: DRY_RUN
+      type: string
+      default: "false"
+      description: "true: 送信せずイベント JSON をログに出す (Secret も不要)。受け口が未整備の確認用"
+    - name: PYTHON_IMAGE
+      type: string
+      default: "registry.access.redhat.com/ubi9/python-311:latest"
+  workspaces:
+    - name: source
+      description: api-change-detect と同じワークスペース
+  steps:
+    - name: post
+      image: $(params.PYTHON_IMAGE)
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: PIPELINE_STATUS
+          value: $(params.PIPELINE_STATUS)
+        - name: SKIP_WHEN_NONE
+          value: $(params.SKIP_WHEN_NONE)
+        - name: APP_NAME
+          value: $(params.APP_NAME)
+        - name: PIPELINERUN_NAME
+          value: $(params.PIPELINERUN_NAME)
+        - name: DRY_RUN
+          value: $(params.DRY_RUN)
+        - name: ENDPOINT_URL
+          valueFrom:
+            secretKeyRef:
+              name: $(params.ENDPOINT_SECRET)
+              key: url
+              optional: true        # DRY_RUN のときは Secret が無くてもよい
+        - name: ENDPOINT_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: $(params.ENDPOINT_SECRET)
+              key: token
+              optional: true
+      script: |
+        #!/usr/bin/env python3
+        import json, os, sys, urllib.request
+
+        path = ".api-change/event.json"
+        if not os.path.exists(path):
+            # 検知 Task 自体が失敗した場合も、その事実を承認フロー側へ伝える
+            event = {"type": "api-change", "changeType": "detect-failed",
+                     "app": os.environ.get("APP_NAME", ""), "pipelineRun": os.environ.get("PIPELINERUN_NAME", "")}
+        else:
+            event = json.load(open(path))
+
+        event["pipelineStatus"] = os.environ.get("PIPELINE_STATUS", "")
+
+        if event.get("changeType") == "none" and os.environ["SKIP_WHEN_NONE"].lower() == "true":
+            print("変更なし: 送信をスキップします")
+            sys.exit(0)
+
+        if os.environ.get("DRY_RUN", "false").lower() == "true":
+            print("DRY_RUN: 送信せずにイベントを表示します")
+            print(json.dumps(event, ensure_ascii=False, indent=2))
+            sys.exit(0)
+
+        if not os.environ.get("ENDPOINT_URL"):
+            print("送信先 (Secret の url) がありません", file=sys.stderr)
+            sys.exit(1)
+
+        req = urllib.request.Request(
+            os.environ["ENDPOINT_URL"],
+            data=json.dumps(event, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        token = os.environ.get("ENDPOINT_TOKEN")
+        if token:
+            req.add_header("X-Console-Token", token)   # Datamesh Console の APPS_API_TOKEN
+
+        with urllib.request.urlopen(req, timeout=30) as res:
+            print("sent:", res.status, event.get("app"), event.get("changeType"))

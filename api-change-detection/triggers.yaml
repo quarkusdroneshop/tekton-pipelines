@@ -1,0 +1,107 @@
+---
+# GitHub push の payload から Pipeline パラメータを取り出す
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: api-change-push-binding
+  namespace: quarkusdroneshop-cicd
+spec:
+  params:
+    - name: app-name
+      value: $(body.repository.name)
+    - name: git-url
+      value: $(body.repository.clone_url)
+    - name: git-revision
+      value: $(body.repository.default_branch)
+    - name: git-before
+      value: $(body.before)
+    - name: git-after
+      value: $(body.after)
+    - name: change-url
+      value: $(body.compare)
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: api-change-template
+  namespace: quarkusdroneshop-cicd
+spec:
+  params:
+    - name: app-name
+    - name: git-url
+    - name: git-revision
+    - name: git-before
+    - name: git-after
+    - name: change-url
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        generateName: api-change-$(tt.params.app-name)-
+        labels:
+          app.kubernetes.io/part-of: api-change-detection
+          quarkusdroneshop/app: $(tt.params.app-name)
+      spec:
+        pipelineRef:
+          name: api-change-detection
+        taskRunTemplate:
+          serviceAccountName: pipeline
+        params:
+          - name: app-name
+            value: $(tt.params.app-name)
+          - name: git-url
+            value: $(tt.params.git-url)
+          - name: git-revision
+            value: $(tt.params.git-revision)
+          - name: git-before
+            value: $(tt.params.git-before)
+          - name: git-after
+            value: $(tt.params.git-after)
+          - name: change-url
+            value: $(tt.params.change-url)
+        workspaces:
+          - name: source
+            volumeClaimTemplate:
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                resources:
+                  requests:
+                    storage: 1Gi
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: api-change-listener
+  namespace: quarkusdroneshop-cicd
+spec:
+  serviceAccountName: pipeline
+  triggers:
+    - name: api-change-on-push
+      interceptors:
+        # 署名検証 (既存の webhook-secret を流用。キーは secret)
+        - ref:
+            name: github
+          params:
+            - name: secretRef
+              value:
+                secretName: webhook-secret
+                secretKey: secret
+            - name: eventTypes
+              value: ["push"]
+        # OpenAPI / マイグレーション / スキーマ / 設定が変わった push だけ起動
+        - ref:
+            name: cel
+          params:
+            - name: filter
+              value: >-
+                body.ref == 'refs/heads/' + body.repository.default_branch &&
+                body.commits.exists(c,
+                  (c.added + c.modified + c.removed).exists(f,
+                    f.matches('(^|.*/)openapi\\.ya?ml$') ||
+                    f.matches('.*db/migration/.*') ||
+                    f.matches('.*\\.sql$') ||
+                    f.matches('.*/schema/.*')))
+      bindings:
+        - ref: api-change-push-binding
+      template:
+        ref: api-change-template

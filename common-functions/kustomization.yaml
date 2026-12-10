@@ -16,3 +16,5 @@ resources:
 - tasks/wapiti-scan.yaml
 - tasks/pipeline-summary.yaml
 - tasks/nodejs-test.yaml
+- tasks/api-change-detect.yaml
+- tasks/api-change-notify.yaml

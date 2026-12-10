@@ -1,0 +1,580 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: api-change-detect
+  namespace: quarkusdroneshop-cicd
+  labels:
+    app.kubernetes.io/version: "0.1"
+  annotations:
+    tekton.dev/displayName: "API change detect"
+    tekton.dev/tags: openapi, contract, semantic
+spec:
+  description: >
+    OpenAPI 仕様と DB マイグレーション等の変更を検知し、oasdiff で
+    互換 (compatible) / 非互換 (breaking) に分類する。
+    結果は Results と、ワークスペース上のイベント JSON (.api-change/event.json) に出力する。
+    イベント JSON は api-change-notify Task が承認フローへ送信する。
+  params:
+    - name: APP_NAME
+      type: string
+      description: アプリ名 (セマンティック登録のキー)
+    - name: BASE_REVISION
+      type: string
+      description: 比較元のコミット (webhook の before SHA など)
+    - name: HEAD_REVISION
+      type: string
+      default: HEAD
+      description: 比較先のコミット
+    - name: REPO_URL
+      type: string
+      default: ""
+      description: リポジトリ URL (イベントに記録)
+    - name: PR_URL
+      type: string
+      default: ""
+      description: PR / コミットへのリンク (承認カード用)
+    - name: SPEC_PATHS
+      type: string
+      default: "src/main/resources/META-INF/openapi.yaml,src/main/resources/openapi.yaml,openapi.yaml"
+      description: OpenAPI ファイルの候補パス (カンマ区切り。最初に存在するものを使う)
+    - name: GRAPHQL_PATHS
+      type: string
+      default: "schema.graphql,src/main/resources/META-INF/schema.graphql"
+      description: GraphQL スキーマ (SDL) の候補パス (カンマ区切り。最初に存在するものを使う)
+    - name: WATCH_PATTERNS
+      type: string
+      default: "db/migration/|src/main/resources/db/|\\.sql$|schema/|application\\.properties$"
+      description: 変更を検知する追加パターン (grep -E)。マイグレーション・スキーマ・設定
+    - name: FAIL_ON_BREAKING
+      type: string
+      default: "false"
+      description: 非互換変更で Task を失敗させる (true/false)。PR 用 Pipeline で true にする
+    - name: PIPELINERUN_NAME
+      type: string
+      default: ""
+      description: 実行元 PipelineRun 名 ($(context.pipelineRun.name)) をイベントに記録
+    - name: OASDIFF_IMAGE
+      type: string
+      default: "docker.io/tufin/oasdiff:latest"
+    - name: GIT_IMAGE
+      type: string
+      default: "registry.access.redhat.com/hi/git:latest"
+    - name: PYTHON_IMAGE
+      type: string
+      default: "registry.access.redhat.com/ubi9/python-311:latest"
+  workspaces:
+    - name: source
+      description: clone 済みリポジトリ (BASE_REVISION を含む深さが必要)
+  results:
+    - name: change-type
+      description: none | compatible | breaking
+    - name: breaking-count
+      description: 非互換変更の件数
+    - name: changed-files
+      description: 検知対象に該当した変更ファイル (カンマ区切り、先頭のみ)
+    - name: event-file
+      description: 承認フロー送信用イベント JSON のパス
+  steps:
+    # 1) 変更ファイルの抽出と、比較元仕様の取り出し
+    - name: extract
+      image: $(params.GIT_IMAGE)
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: BASE
+          value: $(params.BASE_REVISION)
+        - name: HEAD_REV
+          value: $(params.HEAD_REVISION)
+        - name: SPEC_PATHS
+          value: $(params.SPEC_PATHS)
+        - name: WATCH_PATTERNS
+          value: $(params.WATCH_PATTERNS)
+        - name: GRAPHQL_PATHS
+          value: $(params.GRAPHQL_PATHS)
+      script: |
+        #!/bin/sh
+        set -eu
+        git config --global --add safe.directory "$(workspaces.source.path)"
+        mkdir -p .api-change
+
+        # 浅い clone に比較元が含まれない場合は個別に取得を試みる
+        if [ -n "$BASE" ] && ! echo "$BASE" | grep -Eq '^0+$' && ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          git fetch --depth=1 origin "$BASE" 2>/dev/null || true
+        fi
+
+        # 初回 push (before が全ゼロ) や取得できない場合は、比較元なしとして扱う
+        if [ -z "$BASE" ] || echo "$BASE" | grep -Eq '^0+$' || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          echo "base revision not available: treat as initial registration"
+          echo "initial" > .api-change/mode
+          BASE=""
+        else
+          echo "diff" > .api-change/mode
+        fi
+
+        # 変更ファイル一覧
+        if [ -n "$BASE" ]; then
+          git diff --name-only "$BASE" "$HEAD_REV" > .api-change/changed-all.txt
+        else
+          git ls-tree -r --name-only "$HEAD_REV" > .api-change/changed-all.txt
+        fi
+
+        # 対象仕様ファイルの特定
+        SPEC=""
+        OLDIFS="$IFS"; IFS=','
+        for p in $SPEC_PATHS; do
+          if git cat-file -e "$HEAD_REV:$p" 2>/dev/null; then SPEC="$p"; break; fi
+        done
+        IFS="$OLDIFS"
+        echo "$SPEC" > .api-change/spec-path
+
+        if [ -n "$SPEC" ]; then
+          git show "$HEAD_REV:$SPEC" > .api-change/new.yaml
+          if [ -n "$BASE" ] && git cat-file -e "$BASE:$SPEC" 2>/dev/null; then
+            git show "$BASE:$SPEC" > .api-change/base.yaml
+          fi
+        fi
+
+        # GraphQL スキーマ (SDL) の特定と取り出し
+        GQL=""
+        OLDIFS="$IFS"; IFS=','
+        for p in $GRAPHQL_PATHS; do
+          if git cat-file -e "$HEAD_REV:$p" 2>/dev/null; then GQL="$p"; break; fi
+        done
+        IFS="$OLDIFS"
+        echo "$GQL" > .api-change/gql-path
+        if [ -n "$GQL" ]; then
+          git show "$HEAD_REV:$GQL" > .api-change/gql-new.graphql
+          if [ -n "$BASE" ] && git cat-file -e "$BASE:$GQL" 2>/dev/null; then
+            git show "$BASE:$GQL" > .api-change/gql-base.graphql
+          fi
+        fi
+
+        # 監視パターンに該当するファイル (マイグレーション・スキーマ・設定)
+        grep -E "$WATCH_PATTERNS" .api-change/changed-all.txt > .api-change/changed-watch.txt || true
+        echo "spec=$SPEC graphql=$GQL"
+        echo "watch files:"; cat .api-change/changed-watch.txt
+
+        # 後続ステップはイメージごとに UID が異なるため、書き込めるようにする
+        chmod -R a+rwX .api-change
+
+    # 2) oasdiff で差分と互換性を判定
+    - name: diff
+      image: $(params.OASDIFF_IMAGE)
+      workingDir: $(workspaces.source.path)
+      onError: continue
+      script: |
+        #!/bin/sh
+        cd .api-change
+        if [ -f base.yaml ] && [ -f new.yaml ]; then
+          oasdiff breaking base.yaml new.yaml --format json > breaking.json || true
+          oasdiff changelog base.yaml new.yaml --format json > changelog.json || true
+        else
+          echo "[]" > breaking.json
+          echo "[]" > changelog.json
+        fi
+
+    # 2b) GraphQL スキーマ (SDL) の互換性判定 (標準ライブラリのみ)
+    - name: gqldiff
+      image: $(params.PYTHON_IMAGE)
+      workingDir: $(workspaces.source.path)
+      onError: continue
+      script: |
+        #!/usr/bin/env python3
+        import json, os, re, sys
+
+        d = ".api-change"
+        base_p = os.path.join(d, "gql-base.graphql")
+        new_p = os.path.join(d, "gql-new.graphql")
+
+        TOKEN = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|#[^\n]*|\.\.\.|[!$&():=@\[\]{|}]|[A-Za-z_][A-Za-z_0-9]*|-?\d[\w.+-]*', re.M)
+
+
+        def tokens(src):
+            out = []
+            for m in TOKEN.finditer(src):
+                t = m.group(0)
+                if t.startswith("#") or t.startswith('"'):
+                    continue  # コメント・説明文は比較対象外
+                out.append(t)
+            return out
+
+
+        def parse(src):
+            """SDL を {型名: {kind, fields{名前: {type, args{名前: {type, req}}}} , values, members, impl}} に変換する"""
+            tk = tokens(src)
+            i = 0
+            types = {}
+
+            def peek():
+                return tk[i] if i < len(tk) else None
+
+            def skip_directives():
+                nonlocal i
+                while peek() == "@":
+                    i += 2
+                    if peek() == "(":
+                        depth = 0
+                        while i < len(tk):
+                            if tk[i] == "(":
+                                depth += 1
+                            elif tk[i] == ")":
+                                depth -= 1
+                                if depth == 0:
+                                    i += 1
+                                    break
+                            i += 1
+
+            def read_type():
+                nonlocal i
+                if peek() == "[":
+                    i += 1
+                    inner = read_type()
+                    i += 1  # ]
+                    t = "[" + inner + "]"
+                else:
+                    t = tk[i]
+                    i += 1
+                if peek() == "!":
+                    i += 1
+                    t += "!"
+                return t
+
+            def skip_value():
+                nonlocal i
+                if peek() in ("[", "{"):
+                    depth = 0
+                    while i < len(tk):
+                        if tk[i] in "[{":
+                            depth += 1
+                        elif tk[i] in "]}":
+                            depth -= 1
+                            if depth == 0:
+                                i += 1
+                                return
+                        i += 1
+                else:
+                    i += 1
+
+            def read_args():
+                nonlocal i
+                args = {}
+                if peek() != "(":
+                    return args
+                i += 1
+                while peek() != ")":
+                    name = tk[i]
+                    i += 2  # name :
+                    t = read_type()
+                    has_default = False
+                    if peek() == "=":
+                        i += 1
+                        has_default = True
+                        skip_value()
+                    skip_directives()
+                    args[name] = {"type": t, "req": t.endswith("!") and not has_default}
+                i += 1
+                return args
+
+            while i < len(tk):
+                w = tk[i]
+                if w == "extend":
+                    i += 1
+                    continue
+                if w == "schema":
+                    i += 1
+                    skip_directives()
+                    while peek() != "}":
+                        i += 1
+                    i += 1
+                    continue
+                if w == "directive":
+                    i += 2
+                    read_args()
+                    while i < len(tk) and tk[i] != "on":
+                        i += 1
+                    i += 1
+                    while peek() == "|" or (peek() and re.match(r"[A-Z_]+$", peek() or "")):
+                        i += 1
+                    continue
+                if w == "scalar":
+                    types[tk[i + 1]] = {"kind": "scalar"}
+                    i += 2
+                    skip_directives()
+                    continue
+                if w in ("type", "interface", "input"):
+                    kind, name = w, tk[i + 1]
+                    i += 2
+                    impl = []
+                    if peek() == "implements":
+                        i += 1
+                        while peek() not in ("{", "@", None):
+                            if peek() != "&":
+                                impl.append(tk[i])
+                            i += 1
+                    skip_directives()
+                    fields = {}
+                    if peek() == "{":
+                        i += 1
+                        while peek() != "}":
+                            fname = tk[i]
+                            i += 1
+                            args = read_args()
+                            i += 1  # :
+                            t = read_type()
+                            has_default = False
+                            if kind == "input" and peek() == "=":
+                                i += 1
+                                has_default = True
+                                skip_value()
+                            skip_directives()
+                            fields[fname] = {"type": t, "args": args, "req": t.endswith("!") and not has_default}
+                        i += 1
+                    types[name] = {"kind": kind, "fields": fields, "impl": impl}
+                    continue
+                if w == "enum":
+                    name = tk[i + 1]
+                    i += 2
+                    skip_directives()
+                    vals = []
+                    if peek() == "{":
+                        i += 1
+                        while peek() != "}":
+                            vals.append(tk[i])
+                            i += 1
+                            skip_directives()
+                        i += 1
+                    types[name] = {"kind": "enum", "values": vals}
+                    continue
+                if w == "union":
+                    name = tk[i + 1]
+                    i += 2
+                    skip_directives()
+                    members = []
+                    if peek() == "=":
+                        i += 1
+                        if peek() == "|":
+                            i += 1
+                        members.append(tk[i])
+                        i += 1
+                        while peek() == "|":
+                            members.append(tk[i + 1])
+                            i += 2
+                    types[name] = {"kind": "union", "members": members}
+                    continue
+                i += 1
+            return types
+
+
+        def ok_out(o, n):
+            """出力側: 新しい型が旧型の利用者を壊さないか (non-null 化は安全、nullable 化は破壊的)"""
+            if o.endswith("!"):
+                return n.endswith("!") and ok_out(o[:-1], n[:-1])
+            if n.endswith("!"):
+                n = n[:-1]
+            if o.startswith("["):
+                return n.startswith("[") and ok_out(o[1:-1], n[1:-1])
+            return o == n
+
+
+        def ok_in(o, n):
+            """入力側: 方向が逆 (nullable 化は安全、non-null 化は破壊的)"""
+            return ok_out(n, o)
+
+
+        def diff(base, new):
+            breaking, changes = [], []
+
+            def b(id_, text, path):
+                breaking.append({"id": id_, "text": text, "level": 3, "operation": "GRAPHQL", "path": path})
+                changes.append({"id": id_, "text": text, "level": 3, "operation": "GRAPHQL", "path": path})
+
+            def c(id_, text, path):
+                changes.append({"id": id_, "text": text, "level": 1, "operation": "GRAPHQL", "path": path})
+
+            for name, ot in sorted(base.items()):
+                nt = new.get(name)
+                if nt is None:
+                    b("type-removed", f"type `{name}` was removed", name)
+                    continue
+                if ot["kind"] != nt["kind"]:
+                    b("type-kind-changed", f"`{name}` changed from {ot['kind']} to {nt['kind']}", name)
+                    continue
+                k = ot["kind"]
+                if k in ("type", "interface", "input"):
+                    is_in = k == "input"
+                    for f, of in sorted(ot["fields"].items()):
+                        nf = nt["fields"].get(f)
+                        p = f"{name}.{f}"
+                        if nf is None:
+                            b("field-removed", f"field `{p}` was removed", p)
+                            continue
+                        okf = ok_in if is_in else ok_out
+                        if of["type"] != nf["type"]:
+                            msg = f"field `{p}` type changed {of['type']} -> {nf['type']}"
+                            (c if okf(of["type"], nf["type"]) else b)("field-type-changed", msg, p)
+                        for a, oa in sorted(of["args"].items()):
+                            na = nf["args"].get(a)
+                            ap = f"{p}({a})"
+                            if na is None:
+                                b("argument-removed", f"argument `{a}` of `{p}` was removed", ap)
+                            elif oa["type"] != na["type"]:
+                                msg = f"argument `{a}` of `{p}` type changed {oa['type']} -> {na['type']}"
+                                (c if ok_in(oa["type"], na["type"]) else b)("argument-type-changed", msg, ap)
+                        for a, na in sorted(nf["args"].items()):
+                            if a not in of["args"]:
+                                ap = f"{p}({a})"
+                                if na["req"]:
+                                    b("argument-added-required", f"required argument `{a}` was added to `{p}`", ap)
+                                else:
+                                    c("argument-added", f"optional argument `{a}` was added to `{p}`", ap)
+                    for f, nf in sorted(nt["fields"].items()):
+                        if f not in ot["fields"]:
+                            p = f"{name}.{f}"
+                            if is_in and nf["req"]:
+                                b("input-field-added-required", f"required input field `{p}` was added", p)
+                            else:
+                                c("field-added", f"field `{p}` was added", p)
+                    for itf in ot.get("impl", []):
+                        if itf not in nt.get("impl", []):
+                            b("interface-removed", f"`{name}` no longer implements `{itf}`", name)
+                elif k == "enum":
+                    for v in ot["values"]:
+                        if v not in nt["values"]:
+                            b("enum-value-removed", f"enum value `{name}.{v}` was removed", f"{name}.{v}")
+                    for v in nt["values"]:
+                        if v not in ot["values"]:
+                            c("enum-value-added", f"enum value `{name}.{v}` was added", f"{name}.{v}")
+                elif k == "union":
+                    for m in ot["members"]:
+                        if m not in nt["members"]:
+                            b("union-member-removed", f"`{m}` was removed from union `{name}`", name)
+                    for m in nt["members"]:
+                        if m not in ot["members"]:
+                            c("union-member-added", f"`{m}` was added to union `{name}`", name)
+            for name in sorted(new):
+                if name not in base:
+                    c("type-added", f"type `{name}` was added", name)
+            return breaking, changes
+
+
+        def main():
+            if os.path.exists(base_p) and os.path.exists(new_p):
+                br, ch = diff(parse(open(base_p).read()), parse(open(new_p).read()))
+            else:
+                br, ch = [], []
+            json.dump(br, open(os.path.join(d, "gql-breaking.json"), "w"), ensure_ascii=False)
+            json.dump(ch, open(os.path.join(d, "gql-changelog.json"), "w"), ensure_ascii=False)
+            print(f"graphql: breaking={len(br)} changes={len(ch)}")
+
+
+        if __name__ == "__main__":
+            main()
+
+    # 3) 分類・イベント JSON 生成・Results 出力
+    - name: classify
+      image: $(params.PYTHON_IMAGE)
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: APP_NAME
+          value: $(params.APP_NAME)
+        - name: REPO_URL
+          value: $(params.REPO_URL)
+        - name: PR_URL
+          value: $(params.PR_URL)
+        - name: BASE
+          value: $(params.BASE_REVISION)
+        - name: HEAD_REV
+          value: $(params.HEAD_REVISION)
+        - name: FAIL_ON_BREAKING
+          value: $(params.FAIL_ON_BREAKING)
+        - name: TEKTON_PIPELINERUN
+          value: $(params.PIPELINERUN_NAME)
+        - name: R_CHANGE_TYPE
+          value: $(results.change-type.path)
+        - name: R_BREAKING
+          value: $(results.breaking-count.path)
+        - name: R_FILES
+          value: $(results.changed-files.path)
+        - name: R_EVENT
+          value: $(results.event-file.path)
+      script: |
+        #!/usr/bin/env python3
+        import json, os, sys, datetime
+
+        d = ".api-change"
+        def rd(name, default=""):
+            p = os.path.join(d, name)
+            return open(p).read().strip() if os.path.exists(p) else default
+        def rj(name):
+            try:
+                return json.load(open(os.path.join(d, name))) or []
+            except Exception:
+                return []
+
+        mode = rd("mode", "diff")
+        spec_path = rd("spec-path")
+        watch = [l for l in rd("changed-watch.txt").splitlines() if l]
+        breaking = rj("breaking.json")
+        changelog = rj("changelog.json")
+        gql_path = rd("gql-path")
+        breaking += rj("gql-breaking.json")
+        changelog += rj("gql-changelog.json")
+
+        changed_all = rd("changed-all.txt").splitlines()
+        has_spec = bool(spec_path) or bool(gql_path)
+        spec_changed = (bool(spec_path) and (mode == "initial" or spec_path in changed_all)) or (
+            bool(gql_path) and (mode == "initial" or gql_path in changed_all))
+        changed_specs = [p for p in (spec_path, gql_path) if p and (mode == "initial" or p in changed_all)]
+
+        if mode == "initial" and has_spec:
+            change_type = "initial"
+        elif breaking:
+            change_type = "breaking"
+        elif spec_changed or watch:
+            change_type = "compatible"
+        else:
+            change_type = "none"
+
+        # 簡易サマリ (承認カード・LLM 再解析の入力用。全文は changelog に残す)
+        def brief(items, n=50):
+            out = []
+            for i in items[:n]:
+                if isinstance(i, dict):
+                    out.append({k: i.get(k) for k in ("id", "text", "level", "operation", "path") if k in i})
+                else:
+                    out.append(str(i))
+            return out
+
+        event = {
+            "type": "api-change",
+            "app": os.environ["APP_NAME"],
+            "changeType": change_type,
+            "specPath": spec_path,
+            "graphqlPath": gql_path,
+            "baseRevision": os.environ["BASE"],
+            "headRevision": os.environ["HEAD_REV"],
+            "repoUrl": os.environ["REPO_URL"],
+            "prUrl": os.environ["PR_URL"],
+            "breaking": brief(breaking),
+            "breakingCount": len(breaking),
+            "changelog": brief(changelog),
+            "watchedFiles": watch,
+            "detectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "pipelineRun": os.environ.get("TEKTON_PIPELINERUN", ""),
+        }
+        event_path = os.path.join(d, "event.json")
+        with open(event_path, "w") as f:
+            json.dump(event, f, ensure_ascii=False, indent=2)
+
+        def wr(path, value):
+            with open(path, "w") as f:
+                f.write(str(value))
+
+        wr(os.environ["R_CHANGE_TYPE"], change_type)
+        wr(os.environ["R_BREAKING"], len(breaking))
+        wr(os.environ["R_FILES"], ",".join(changed_specs + watch)[:3000])
+        wr(os.environ["R_EVENT"], event_path)
+
+        print(f"change-type={change_type} breaking={len(breaking)} watch={len(watch)}")
+        if change_type == "breaking" and os.environ["FAIL_ON_BREAKING"].lower() == "true":
+            print("非互換変更を検知: 下流連携の承認が必要です", file=sys.stderr)
+            sys.exit(1)
