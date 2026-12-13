@@ -96,6 +96,9 @@ spec:
         git config --global --add safe.directory "$(workspaces.source.path)"
         mkdir -p .api-change
 
+        # HEAD などの参照名を、実際のコミット ID に解決して記録する (Console のキー app@rev になる)
+        git rev-parse --verify "$HEAD_REV^{commit}" > .api-change/head-sha 2>/dev/null || echo "$HEAD_REV" > .api-change/head-sha
+
         # 浅い clone に比較元が含まれない場合は個別に取得を試みる
         if [ -n "$BASE" ] && ! echo "$BASE" | grep -Eq '^0+$' && ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
           git fetch --depth=1 origin "$BASE" 2>/dev/null || true
@@ -115,6 +118,20 @@ spec:
           git diff --name-only "$BASE" "$HEAD_REV" > .api-change/changed-all.txt
         else
           git ls-tree -r --name-only "$HEAD_REV" > .api-change/changed-all.txt
+        fi
+
+        # 比較元から比較先までのコミット履歴 (sha と件名。新しい順に 30 件まで)
+        if [ -n "$BASE" ]; then
+          git log --format='%H%x09%s' "$BASE..$HEAD_REV" 2>/dev/null | head -30 > .api-change/commits.tsv || true
+        else
+          git log --format='%H%x09%s' -1 "$HEAD_REV" > .api-change/commits.tsv 2>/dev/null || true
+        fi
+
+        # コミットメッセージ全文 (AI が変更の理由を読むため)。区切りは US(\x1f) と RS(\x1e)
+        if [ -n "$BASE" ]; then
+          git log --format='%H%x1f%B%x1e' "$BASE..$HEAD_REV" 2>/dev/null | head -c 60000 > .api-change/commit-bodies.txt || true
+        else
+          git log --format='%H%x1f%B%x1e' -1 "$HEAD_REV" 2>/dev/null | head -c 20000 > .api-change/commit-bodies.txt || true
         fi
 
         # 対象仕様ファイルの特定
@@ -146,6 +163,27 @@ spec:
           if [ -n "$BASE" ] && git cat-file -e "$BASE:$GQL" 2>/dev/null; then
             git show "$BASE:$GQL" > .api-change/gql-base.graphql
           fi
+        fi
+
+        # 仕様ファイル (OpenAPI / GraphQL SDL) の unified diff。代替の項目や型・説明文の変更を AI が読めるようにする
+        : > .api-change/spec.diff
+        if [ -n "$BASE" ]; then
+          for f in "$SPEC" "$GQL"; do
+            [ -n "$f" ] && git diff -U6 "$BASE" "$HEAD_REV" -- "$f" >> .api-change/spec.diff 2>/dev/null || true
+          done
+        fi
+
+        # API を定義するソース (Java/Kotlin。テストを除く) の差分。量を制限する (1 ファイル 6KB、最大 8 ファイル)
+        : > .api-change/source.diff
+        if [ -n "$BASE" ]; then
+          N=0
+          grep -E '\.(java|kt)$' .api-change/changed-all.txt | grep -Ev '(^|/)src/test/' | while read -r f; do
+            [ "$N" -ge 8 ] && break
+            if git show "$HEAD_REV:$f" 2>/dev/null | grep -Eq 'GraphQLApi|@Path\(|@Query\b|@Mutation|@Input\b|@Type\b|@Name\(|@NonNull|@DefaultValue|@RequestBody|@QueryParam'; then
+              { echo "### $f"; git diff -U4 "$BASE" "$HEAD_REV" -- "$f" | head -c 6000; echo; } >> .api-change/source.diff
+              N=$((N+1))
+            fi
+          done || true
         fi
 
         # 監視パターンに該当するファイル (マイグレーション・スキーマ・設定)
@@ -544,6 +582,43 @@ spec:
                     out.append(str(i))
             return out
 
+        import re
+
+        # 秘密らしい文字列を、外部の AI に送る前に伏せる (キー・トークン・パスワード・秘密鍵)
+        _SECRET = [
+            (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[REDACTED:private-key]"),
+            (re.compile(r"\b(sk-ant-[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9\-]{10,})"), "[REDACTED:key]"),
+            (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{16,}"), "Bearer [REDACTED]"),
+            (re.compile(r"(?i)((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_.\-]*\s*[=:]\s*)(\S+)"), r"\1[REDACTED]"),
+        ]
+
+        def redact(t):
+            for rx, rp in _SECRET:
+                t = rx.sub(rp, t)
+            return t
+
+        def capped(t, n):
+            t = redact(t)
+            return t if len(t) <= n else t[:n] + "\n...(省略: 上限 %d 文字)" % n
+
+        bodies = {}
+        for chunk in rd("commit-bodies.txt").split("\x1e"):
+            sha, _, msg = chunk.strip("\n").partition("\x1f")
+            if sha.strip():
+                bodies[sha.strip()] = msg.strip()
+
+        commits = []
+        for line in rd("commits.tsv").splitlines():
+            sha, _, subject = line.partition("\t")
+            if sha:
+                c = {"sha": sha, "subject": redact(subject)[:120]}
+                body = bodies.get(sha, "")
+                if body.startswith(subject):        # 本文は件名を除いた部分だけ残す
+                    body = body[len(subject):].strip()
+                if body:
+                    c["body"] = capped(body, 600)
+                commits.append(c)
+
         event = {
             "type": "api-change",
             "app": os.environ["APP_NAME"],
@@ -551,13 +626,16 @@ spec:
             "specPath": spec_path,
             "graphqlPath": gql_path,
             "baseRevision": os.environ["BASE"],
-            "headRevision": os.environ["HEAD_REV"],
+            "headRevision": rd("head-sha") or os.environ["HEAD_REV"],
             "repoUrl": os.environ["REPO_URL"],
             "prUrl": os.environ["PR_URL"],
             "breaking": brief(breaking),
             "breakingCount": len(breaking),
             "changelog": brief(changelog),
             "watchedFiles": watch,
+            "commits": commits,
+            "schemaDiff": capped(rd("spec.diff"), 20000),
+            "sourceDiff": capped(rd("source.diff"), 20000),
             "detectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "pipelineRun": os.environ.get("TEKTON_PIPELINERUN", ""),
         }
