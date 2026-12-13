@@ -382,6 +382,10 @@ spec:
             # ConfigMap に同名キーとして事前に設定しておくこと。
             INVENTORY_API_URL=$(oc get configmap droneshop-config -n quarkusdroneshop-demo -o=jsonpath='{.data.INVENTORY_API_URL}' 2>/dev/null || echo "")
             ASITE_APICURIO_REGISTRY_URL=$(oc get configmap droneshop-config -n quarkusdroneshop-demo -o=jsonpath='{.data.ASITE_APICURIO_REGISTRY_URL}' 2>/dev/null || echo "")
+            # BSITE_APICURIO_REGISTRY_URL: customer-360 (shop-bsite.dataproduct-customer-360) の
+            # スキーマは bsite の Apicurio にある。未設定だと自サイトのレジストリへフォールバックし、
+            # 同じ ID の別スキーマで読んで全件デシリアライズに失敗する (health/ready は通るが画面は空)。
+            BSITE_APICURIO_REGISTRY_URL=$(oc get configmap droneshop-config -n quarkusdroneshop-demo -o=jsonpath='{.data.BSITE_APICURIO_REGISTRY_URL}' 2>/dev/null || echo "")
 
             ENV_ARGS="JAVA_OPTS_APPEND=-Dquarkus.profile=prod \
               POSTGRESQL_JDBC_URL=$POSTGRESQL_JDBC_URL \
@@ -399,7 +403,8 @@ spec:
               HEALTH_URL_INVENTORY=$HEALTH_URL_INVENTORY \
               HEALTH_URL_HOMEOFFICE=http://homeoffice-backend:8080/q/health \
               INVENTORY_API_URL=$INVENTORY_API_URL \
-              ASITE_APICURIO_REGISTRY_URL=$ASITE_APICURIO_REGISTRY_URL"
+              ASITE_APICURIO_REGISTRY_URL=$ASITE_APICURIO_REGISTRY_URL \
+              BSITE_APICURIO_REGISTRY_URL=$BSITE_APICURIO_REGISTRY_URL"
 
             # DC と Deployment の両方に設定 (DC が Deployment を管理する場合、DC への設定が永続する)
             oc set env dc/homeoffice-backend \
@@ -420,6 +425,7 @@ spec:
               HEALTH_URL_HOMEOFFICE="http://homeoffice-backend:8080/q/health" \
               INVENTORY_API_URL="$INVENTORY_API_URL" \
               ASITE_APICURIO_REGISTRY_URL="$ASITE_APICURIO_REGISTRY_URL" \
+              BSITE_APICURIO_REGISTRY_URL="$BSITE_APICURIO_REGISTRY_URL" \
               -n quarkusdroneshop-demo 2>/dev/null || true
             oc set env deployment/homeoffice-backend \
               JAVA_OPTS_APPEND="-Dquarkus.profile=prod" \
@@ -439,6 +445,7 @@ spec:
               HEALTH_URL_HOMEOFFICE="http://homeoffice-backend:8080/q/health" \
               INVENTORY_API_URL="$INVENTORY_API_URL" \
               ASITE_APICURIO_REGISTRY_URL="$ASITE_APICURIO_REGISTRY_URL" \
+              BSITE_APICURIO_REGISTRY_URL="$BSITE_APICURIO_REGISTRY_URL" \
               -n quarkusdroneshop-demo 2>/dev/null || true
 
             # ── liveness/readiness プローブ設定 ────────────────────
