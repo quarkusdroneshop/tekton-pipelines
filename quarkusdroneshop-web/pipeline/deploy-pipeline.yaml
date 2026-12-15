@@ -93,7 +93,9 @@ spec:
     - name: checkstyle-run
       onError: continue
       runAfter:
-        - fetch-repository
+        # maven-unit-test が `clean` で target/ を消すため、その後に実行する
+        # (並列だと checkstyle-result.xml が消え、レポートが「スキップ」になる)
+        - maven-unit-test
       taskRef:
         kind: Task
         name: maven-no-settings21
