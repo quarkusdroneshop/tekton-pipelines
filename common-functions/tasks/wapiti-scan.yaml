@@ -68,7 +68,12 @@ spec:
           exit 0
         fi
 
-        TARGET_URL="http://${HOST}"
+        # TLS の Route は https でスキャンする。HTTP が HTTPS へ転送される Route (Redirect) では、
+        # http のままだとルーターの 302 (アプリのヘッダーなし) を調べてしまい、誤検出になる
+        TLS_TERM=$(oc get route "${APP_NAME}" -n "${NAMESPACE}" \
+          -o jsonpath='{.spec.tls.termination}' 2>/dev/null || true)
+        if [ -n "${TLS_TERM}" ]; then SCHEME=https; else SCHEME=http; fi
+        TARGET_URL="${SCHEME}://${HOST}"
         echo "対象 URL: ${TARGET_URL}"
 
         # ── Step 2: アプリ起動確認 ──────────────────────────────────
@@ -76,7 +81,7 @@ spec:
         echo "--- [2/4] アプリ疎通確認 ---"
         ALIVE=false
         for i in $(seq 1 12); do
-          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+          HTTP_CODE=$(curl -sk -o /dev/null -w "%{http_code}" \
             --max-time 10 "${TARGET_URL}" 2>/dev/null || echo "000")
           echo "  試行 ${i}/12: HTTP ${HTTP_CODE}"
           if [ "${HTTP_CODE}" != "000" ]; then
