@@ -18,3 +18,4 @@ resources:
 - tasks/nodejs-test.yaml
 - tasks/api-change-detect.yaml
 - tasks/api-change-notify.yaml
+- tasks/nodejs-generate-report.yaml

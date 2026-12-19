@@ -80,9 +80,26 @@ spec:
         - name: source
           workspace: shared-workspace
 
+    - name: generate-report
+      onError: continue
+      runAfter:
+        - semgrep-scan
+      taskRef:
+        kind: Task
+        name: nodejs-generate-report
+      params:
+        - name: APP_NAME
+          value: homecustomer-ui
+        - name: CONTEXT_DIR
+          value: .
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
     - name: publish-test-report
       runAfter:
         - print-csv-table
+        - generate-report
       taskRef:
         kind: Task
         name: publish-test-report
