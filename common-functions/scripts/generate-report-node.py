@@ -203,7 +203,49 @@ def parse_jest(path):
 
 surefire_suites = parse_jest(JEST_JSON)
 arch_suites = []       # ArchUnit は Node アプリには無い
-failsafe_suites = []   # E2E は、デプロイ後に別の手順で実施する
+PLAYWRIGHT_JSON = os.path.join(os.path.dirname(os.path.abspath(TARGET)), "test-results", "playwright-results.json")
+
+
+def parse_playwright(path):
+    """Playwright の JSON レポートを、スイート (ファイル) ごとの形にする。"""
+    suites = {}
+    if not os.path.exists(path):
+        return []
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except (ValueError, OSError):
+        return []
+
+    def walk(node, file_hint):
+        f = node.get("file") or file_hint
+        for spec in node.get("specs", []):
+            fname = spec.get("file") or f or "e2e"
+            su = suites.setdefault(fname, {
+                "name": os.path.basename(fname), "pkg": os.path.dirname(fname),
+                "tests": 0, "pass": 0, "fail": 0, "skip": 0, "time": 0.0, "cases": []})
+            for t in spec.get("tests", []):
+                results = t.get("results", [])
+                last = results[-1] if results else {}
+                st = t.get("status") or last.get("status")
+                status = "pass" if st in ("expected", "passed") else                          "skip" if st == "skipped" else "fail"
+                dur = sum(r.get("duration", 0) for r in results) / 1000.0
+                msg = (last.get("error") or {}).get("message", "") if last else ""
+                su["cases"].append({
+                    "name": " › ".join(x for x in (node.get("title"), spec.get("title")) if x),
+                    "status": status, "time": dur,
+                    "message": re.sub(r"\[[0-9;]*m", "", msg)[:600]})
+                su[status] += 1
+                su["tests"] += 1
+                su["time"] += dur
+        for child in node.get("suites", []):
+            walk(child, f)
+
+    for top in data.get("suites", []):
+        walk(top, top.get("file"))
+    return list(suites.values())
+
+
+failsafe_suites = parse_playwright(PLAYWRIGHT_JSON)   # E2E (デプロイ後に Playwright で実施)
 
 
 def stats(suites):
@@ -553,13 +595,6 @@ GATES = [
         "cond":  "エラー 0 件",
     },
     {
-        "key":   "arch",
-        "label": "アーキテクチャ (ArchUnit)",
-        "desc":  f"失敗 {ar_fail} 件 / 全 {ar_total} ルール",
-        "ok":    ar_fail == 0,
-        "cond":  "アーキテクチャ違反 0 件",
-    },
-    {
         "key":   "coverage",
         "label": "カバレッジ (行)",
         "desc":  f"現在 {line_pct}%",
@@ -615,13 +650,15 @@ GATES = [
 ]
 
 _NOT_RUN = {
-    "e2e":      "未実施 (デプロイ後に別の手順)",
-    "arch":     "未実施 (Node アプリには無い)",
     "pmd":      "未実施 (Node アプリには無い)",
 }
 for _g in GATES:
     if _g["key"] in _NOT_RUN:
         _g["desc"], _g["ok"] = _NOT_RUN[_g["key"]], True
+    elif _g["key"] == "e2e":
+        _g["label"] = "統合テスト (E2E / Playwright)"
+        _g["desc"] = f"失敗 {fa_fail} 件 / 全 {fa_total} 件" if fa_total else "未実施 (e2e テストの結果がありません)"
+        _g["ok"] = fa_fail == 0
     elif _g["key"] == "coverage":
         _g["desc"] = f"現在 {line_pct}% (行)" if cov_measured else "未計測 (coverage/coverage-summary.json がありません)"
         _g["ok"], _g["cond"] = True, "表示のみ (判定しない)"
@@ -1456,14 +1493,6 @@ html = f"""<!DOCTYPE html>
     </div>
 
     <div class="nav-section">品質</div>
-    <div class="nav-item" onclick="showPage('archunit',this)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <rect x="2" y="3" width="6" height="6"/><rect x="16" y="3" width="6" height="6"/>
-        <rect x="9" y="15" width="6" height="6"/>
-        <line x1="5" y1="9" x2="12" y2="15"/><line x1="19" y1="9" x2="12" y2="15"/>
-      </svg>アーキテクチャ (ArchUnit)
-      <span class="nav-badge {'ok' if ar_fail==0 else 'ng'}">{ar_pass}/{ar_total}</span>
-    </div>
     <div class="nav-item" onclick="showPage('coverage',this)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
@@ -1724,21 +1753,6 @@ html = f"""<!DOCTYPE html>
     </div>
     <div class="content">
       <div class="card">{pmd_html()}</div>
-    </div>
-  </div>
-
-  <!-- ── ArchUnit ── -->
-  <div id="page-archunit" class="page">
-    <div class="page-header">
-      <h1>アーキテクチャテスト (ArchUnit)</h1>
-      <p>{ar_total} ルール &nbsp;·&nbsp; 合格 {ar_pass} &nbsp;·&nbsp;
-        違反 {ar_fail} &nbsp;·&nbsp; {fmt_time(ar_time)}</p>
-    </div>
-    <div class="content">
-      <div class="card">
-        <div class="card-head"><h3>ルール一覧</h3></div>
-        {suite_detail_html(arch_suites)}
-      </div>
     </div>
   </div>
 

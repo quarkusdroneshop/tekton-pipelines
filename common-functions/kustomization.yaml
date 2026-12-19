@@ -19,6 +19,7 @@ resources:
 - tasks/api-change-detect.yaml
 - tasks/api-change-notify.yaml
 - tasks/nodejs-generate-report.yaml
+- tasks/nodejs-playwright-e2e.yaml
 
 # Node.js アプリのテストレポートを作るスクリプト (Task nodejs-generate-report が読む)
 configMapGenerator:

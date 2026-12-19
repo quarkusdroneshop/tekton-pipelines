@@ -132,11 +132,30 @@ spec:
         - name: source
           workspace: shared-workspace
 
+    - name: e2e-test
+      onError: continue
+      runAfter:
+        - push-oc-apps
+      taskRef:
+        kind: Task
+        name: nodejs-playwright-e2e
+      params:
+        - name: APP_NAME
+          value: homecustomer-ui
+        - name: NAMESPACE
+          value: "quarkusdroneshop-demo"
+        - name: CONTEXT_DIR
+          value: .
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
     - name: generate-report
       onError: continue
       runAfter:
         - print-csv-table
         - wapiti-scan
+        - e2e-test
       taskRef:
         kind: Task
         name: nodejs-generate-report
