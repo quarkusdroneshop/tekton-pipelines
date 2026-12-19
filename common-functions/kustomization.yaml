@@ -19,3 +19,12 @@ resources:
 - tasks/api-change-detect.yaml
 - tasks/api-change-notify.yaml
 - tasks/nodejs-generate-report.yaml
+
+# Node.js アプリのテストレポートを作るスクリプト (Task nodejs-generate-report が読む)
+configMapGenerator:
+  - name: nodejs-report-script
+    namespace: quarkusdroneshop-cicd
+    files:
+      - generate-report.py=scripts/generate-report-node.py
+    options:
+      disableNameSuffixHash: true

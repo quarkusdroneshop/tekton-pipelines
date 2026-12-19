@@ -6,8 +6,9 @@ metadata:
 spec:
   description: >
     Node.js アプリのテストレポート (target/test-report/index.html) を作る。
-    Jest (test-results/jest-results.json)、ESLint (test-results/eslint-report.json)、
-    Semgrep (target/semgrep-reports/results.json) の結果を、読んで、表示する (合否の判定は、しない)。
+    Java の generate-report.py (quarkusdroneshop-web) と同じ画面で、Jest・ESLint・カバレッジ・Semgrep・
+    Gitleaks・Trivy・Wapiti の結果を読んで、表示する (合否の判定は、しない)。
+    スクリプトは、ConfigMap nodejs-report-script (common-functions/scripts/generate-report-node.py) から読む。
     作ったレポートは、publish-test-report が公開する。
   params:
     - name: APP_NAME
@@ -20,74 +21,18 @@ spec:
   workspaces:
     - name: source
       description: ソースコードワークスペース
+  volumes:
+    - name: report-script
+      configMap:
+        name: nodejs-report-script
   steps:
     - name: generate
-      image: registry.access.redhat.com/ubi8/nodejs-20:latest
+      image: registry.access.redhat.com/ubi8/python-311:latest
       workingDir: $(workspaces.source.path)/$(params.CONTEXT_DIR)
-      env:
-        - name: APP_NAME
-          value: $(params.APP_NAME)
+      volumeMounts:
+        - name: report-script
+          mountPath: /report-script
       script: |
         #!/bin/bash
-        mkdir -p target/test-report
-        node - <<'JSEOF'
-        const fs = require('fs');
-        const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-        const read = p => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return null; } };
-        const app = process.env.APP_NAME || 'app';
-
-        // ---- Jest ----
-        const jest = read('test-results/jest-results.json');
-        let jestHtml = '<p class="na">Jest の結果がありません (test-results/jest-results.json)</p>';
-        if (jest) {
-          const rows = (jest.testResults || []).map(s => {
-            const t = s.assertionResults || [];
-            const ok = t.filter(x => x.status === 'passed').length;
-            const ng = t.filter(x => x.status === 'failed').length;
-            return `<tr><td>${esc((s.name || '').split('/src/').pop())}</td><td>${t.length}</td><td>${ok}</td><td class="${ng ? 'ng' : ''}">${ng}</td></tr>`;
-          }).join('');
-          jestHtml = `<div class="kv"><span>テストスイート</span><b>${jest.numTotalTestSuites} (成功 ${jest.numPassedTestSuites} / 失敗 ${jest.numFailedTestSuites})</b>
-            <span>テスト</span><b>${jest.numTotalTests} (成功 ${jest.numPassedTests} / 失敗 ${jest.numFailedTests})</b></div>
-            <table><tr><th>ファイル</th><th>テスト数</th><th>成功</th><th>失敗</th></tr>${rows}</table>`;
-        }
-
-        // ---- ESLint ----
-        const lint = read('test-results/eslint-report.json');
-        let lintHtml = '<p class="na">ESLint の結果がありません (test-results/eslint-report.json)</p>';
-        if (Array.isArray(lint)) {
-          const errs = lint.reduce((a, f) => a + (f.errorCount || 0), 0);
-          const warns = lint.reduce((a, f) => a + (f.warningCount || 0), 0);
-          const top = lint.filter(f => (f.errorCount || 0) + (f.warningCount || 0) > 0)
-            .sort((a, b) => (b.errorCount + b.warningCount) - (a.errorCount + a.warningCount)).slice(0, 15)
-            .map(f => `<tr><td>${esc(f.filePath.split('/src/').pop())}</td><td>${f.errorCount}</td><td>${f.warningCount}</td></tr>`).join('');
-          lintHtml = `<div class="kv"><span>検査したファイル</span><b>${lint.length}</b><span>エラー</span><b>${errs}</b><span>警告</span><b>${warns}</b></div>` +
-            (top ? `<table><tr><th>ファイル (多い順 上位 15)</th><th>エラー</th><th>警告</th></tr>${top}</table>` : '');
-        }
-
-        // ---- Semgrep ----
-        const sg = read('target/semgrep-reports/results.json');
-        let sgHtml = '<p class="na">Semgrep の結果がありません (target/semgrep-reports/results.json)</p>';
-        if (sg) {
-          const r = sg.results || [];
-          const cnt = s => r.filter(x => ((x.extra || {}).severity || 'INFO').toUpperCase() === s).length;
-          const rows = r.slice(0, 30).map(x => `<tr><td>${esc((x.extra || {}).severity || '')}</td><td>${esc((x.path || '') + ':' + ((x.start || {}).line || ''))}</td><td>${esc(x.check_id || '')}</td></tr>`).join('');
-          sgHtml = `<div class="kv"><span>ERROR (高)</span><b>${cnt('ERROR')}</b><span>WARNING (中)</span><b>${cnt('WARNING')}</b><span>INFO (低)</span><b>${cnt('INFO')}</b></div>` +
-            (rows ? `<table><tr><th>重大度</th><th>場所</th><th>ルール</th></tr>${rows}</table>` : '');
-        }
-
-        const now = new Date().toLocaleString('ja-JP', {timeZone: 'Asia/Tokyo'});
-        const html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>${esc(app)} テスト結果</title>
-        <style>body{font-family:sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#222}
-        h1{font-size:1.4rem}h2{font-size:1.1rem;border-bottom:1px solid #ccc;padding-bottom:4px;margin-top:28px}
-        table{border-collapse:collapse;width:100%;margin-top:8px}th,td{border:1px solid #ddd;padding:4px 8px;text-align:left;font-size:.9rem}
-        th{background:#f4f4f4}.kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px}.na{color:#888}.ng{color:#b00;font-weight:bold}
-        .note{background:#fff8e1;border:1px solid #ffe08a;padding:8px 12px;border-radius:4px;font-size:.9rem}</style></head><body>
-        <h1>${esc(app)} テスト結果 <small>(${esc(now)} JST)</small></h1>
-        <p class="note">結果の表示のみです。合否の判定 (ゲート) は、していません。</p>
-        <h2>Jest (ユニットテスト)</h2>${jestHtml}
-        <h2>ESLint (静的解析)</h2>${lintHtml}
-        <h2>Semgrep (SAST)</h2>${sgHtml}
-        </body></html>`;
-        fs.writeFileSync('target/test-report/index.html', html);
-        console.log('レポートを作りました: target/test-report/index.html (' + html.length + ' bytes)');
-        JSEOF
+        mkdir -p target
+        python3 /report-script/generate-report.py target "$(params.APP_NAME)"

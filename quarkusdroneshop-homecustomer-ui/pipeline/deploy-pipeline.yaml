@@ -66,10 +66,46 @@ spec:
         - name: source
           workspace: shared-workspace
 
-    - name: print-csv-table
+    - name: gitleaks-scan
       onError: continue
       runAfter:
         - semgrep-scan
+      taskRef:
+        kind: Task
+        name: gitleaks-scan
+      params:
+        - name: REPORT_FORMAT
+          value: "json"
+        - name: REPORT_PATH
+          value: "target/gitleaks-report.json"
+        - name: EXIT_CODE
+          value: "0"
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    - name: trivy-scan
+      onError: continue
+      runAfter:
+        - gitleaks-scan
+      taskRef:
+        kind: Task
+        name: trivy-scan
+      params:
+        - name: SCANNERS
+          value: "vuln,secret"
+        - name: EXIT_CODE
+          value: "0"
+        - name: OUTPUT_FILE
+          value: "target/trivy.txt"
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    - name: print-csv-table
+      onError: continue
+      runAfter:
+        - trivy-scan
       taskRef:
         kind: Task
         name: print-csv-table
@@ -80,10 +116,27 @@ spec:
         - name: source
           workspace: shared-workspace
 
+    - name: wapiti-scan
+      onError: continue
+      runAfter:
+        - push-oc-apps
+      taskRef:
+        kind: Task
+        name: wapiti-scan
+      params:
+        - name: APP_NAME
+          value: homecustomer-ui
+        - name: NAMESPACE
+          value: "quarkusdroneshop-demo"
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
     - name: generate-report
       onError: continue
       runAfter:
-        - semgrep-scan
+        - print-csv-table
+        - wapiti-scan
       taskRef:
         kind: Task
         name: nodejs-generate-report
@@ -98,7 +151,6 @@ spec:
 
     - name: publish-test-report
       runAfter:
-        - print-csv-table
         - generate-report
       taskRef:
         kind: Task
