@@ -362,10 +362,8 @@ spec:
             oc expose svc homeoffice-backend --name=homeoffice-backend -n quarkusdroneshop-demo || true
             oc patch route homeoffice-backend -n quarkusdroneshop-demo \
               --type=merge \
-              -p '{"spec":{"tls":{"termination":"edge","insecureEdgeTerminationPolicy":"Allow"}}}' || true
-            # HTTP でもアプリが応答する (Allow)。Redirect だと、DAST (http:// を走査) が、ルーターの 302 を見て、
-            # アプリのセキュリティヘッダーを検出できない。web / counter と同じ設定。
-            # ルーターの Cookie (Secure なし) は止める (DAST の Cookie 指摘への対応)
+              -p '{"spec":{"tls":{"termination":"edge","insecureEdgeTerminationPolicy":"Redirect"}}}' || true
+            # HTTP は HTTPS へ転送する。ルーターの Cookie (Secure なし) と、HSTS の指摘 (DAST) への対応
             oc annotate route homeoffice-backend -n quarkusdroneshop-demo haproxy.router.openshift.io/disable_cookies=true --overwrite || true
             oc annotate route homeoffice-backend -n quarkusdroneshop-demo 'haproxy.router.openshift.io/hsts_header=max-age=31536000;includeSubDomains' --overwrite || true
 
