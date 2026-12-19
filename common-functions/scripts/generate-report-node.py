@@ -609,13 +609,6 @@ GATES = [
         "cond":  "違反 0 件",
     },
     {
-        "key":   "pmd",
-        "label": "PMD",
-        "desc":  f"高優先度 {pmd_high} 件 (全 {pmd_total} 件)",
-        "ok":    pmd_high == 0,
-        "cond":  "高優先度 (P1/P2) 0 件",
-    },
-    {
         "key":   "semgrep",
         "label": "Semgrep (SAST)",
         "desc":  (
@@ -650,7 +643,6 @@ GATES = [
 ]
 
 _NOT_RUN = {
-    "pmd":      "未実施 (Node アプリには無い)",
 }
 for _g in GATES:
     if _g["key"] in _NOT_RUN:
@@ -1505,14 +1497,6 @@ html = f"""<!DOCTYPE html>
       </svg>Checkstyle
       <span class="nav-badge {'ok' if cs_total==0 else 'ng'}">{cs_total}</span>
     </div>
-    <div class="nav-item" onclick="showPage('pmd',this)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <circle cx="12" cy="12" r="10"/>
-        <line x1="12" y1="8" x2="12" y2="12"/>
-        <line x1="12" y1="16" x2="12.01" y2="16"/>
-      </svg>PMD
-      <span class="nav-badge {'ok' if pmd_total==0 else 'ng'}">{pmd_total}</span>
-    </div>
 
     <div class="nav-section">セキュリティ</div>
     <div class="nav-item" onclick="showPage('semgrep',this)">
@@ -1644,9 +1628,6 @@ html = f"""<!DOCTYPE html>
               <tr><td style="padding:10px 8px;font-weight:600">Checkstyle</td>
                 <td>{badge(cs_status)}</td>
                 <td style="color:var(--text-light)">{cs_total} 件の違反</td></tr>
-              <tr><td style="padding:10px 8px;font-weight:600">PMD</td>
-                <td>{badge(pmd_status)}</td>
-                <td style="color:var(--text-light)">{pmd_total} 件の違反</td></tr>
               <tr><td style="padding:10px 8px;font-weight:600">Semgrep</td>
                 <td>{badge(semgrep_status)}</td>
                 <td style="color:var(--text-light)">{semgrep_total} 件の検出</td></tr>
@@ -1745,17 +1726,6 @@ html = f"""<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- ── PMD ── -->
-  <div id="page-pmd" class="page">
-    <div class="page-header">
-      <h1>PMD 静的解析</h1>
-      <p>{pmd_total} 件の違反</p>
-    </div>
-    <div class="content">
-      <div class="card">{pmd_html()}</div>
-    </div>
-  </div>
-
   <!-- ── Semgrep ── -->
   <div id="page-semgrep" class="page">
     <div class="page-header">
@@ -1830,7 +1800,7 @@ print(
     f"  Tests  — unit:{su_total}({su_pass}✔/{su_fail}✗)"
     f"  e2e:{fa_total}({fa_pass}✔/{fa_fail}✗)"
     f"  arch:{ar_total}({ar_pass}✔/{ar_fail}✗)\n"
-    f"  Quality— cs:{cs_total}  pmd:{pmd_total}\n"
+    f"  Quality— cs:{cs_total}\n"
     f"  Security— semgrep:{semgrep_total}"
     f"  gitleaks:{gitleaks_total}"
     f"  trivy:{trivy_total}"
