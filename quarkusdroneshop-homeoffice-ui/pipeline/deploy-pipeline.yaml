@@ -135,6 +135,14 @@ spec:
             # set -e を使わない: 個々のコマンドでエラーハンドリングする
             # (一つのコマンドの失敗でパイプライン全体が止まるのを防ぐ)
 
+            # ---- 前提の確認: 業務ロジックは quarkusdroneshop-homeoffice (homeoffice-backend) にある ----
+            # homeoffice-ui は /graphql を homeoffice-backend へ転送するだけ。バックエンドが無いまま、
+            # 動いている画面を消して作り直さないよう、クリーンアップの前に確認する
+            if ! oc get deployment homeoffice-backend -n quarkusdroneshop-demo >/dev/null 2>&1; then
+              echo "ERROR: homeoffice-backend がありません。先に quarkusdroneshop-homeoffice の Pipeline を実行してください"
+              exit 1
+            fi
+
             # ---- クリーンアップ (DC・Deployment・関連リソースをすべて削除) ----
             oc delete route homeoffice-ui       -n quarkusdroneshop-demo --ignore-not-found=true
             oc delete svc homeoffice-ui         -n quarkusdroneshop-demo --ignore-not-found=true
