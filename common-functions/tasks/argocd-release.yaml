@@ -1,0 +1,132 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: argocd-release
+  namespace: quarkusdroneshop-cicd
+spec:
+  description: >
+    品質ゲートの結果 (target/test-report/release-gate.json) を読み、ArgoCD の Application に、
+    ビルドしたイメージの digest を設定する。
+    ゲートを通ったとき (release_ok = true) は、そのまま Sync を実行する (人の承認は、不要)。
+    通らなかったときは、Application を OutOfSync のまま止める。人がレポートを見て判断し、ArgoCD の画面から Sync する。
+    Sync の実行は、Application の operation を書くだけで、ArgoCD 側の権限を使う。
+  params:
+    - name: APP_NAME
+      description: アプリ名 (ImageStream 名)
+      type: string
+    - name: NAMESPACE
+      description: ImageStream とリリース先の Namespace
+      type: string
+      default: "quarkusdroneshop-demo"
+    - name: APPLICATION
+      description: ArgoCD の Application 名
+      type: string
+    - name: ARGOCD_NAMESPACE
+      type: string
+      default: "openshift-gitops"
+    - name: REPORT_URL
+      description: テストレポートの URL (注釈に残す)
+      type: string
+      default: ""
+    - name: SYNC_TIMEOUT
+      description: Sync の完了を待つ秒数
+      type: string
+      default: "300"
+  workspaces:
+    - name: source
+  results:
+    - name: decision
+      description: auto-synced / waiting-for-approval / skipped
+  steps:
+    - name: release
+      image: quay.io/openshift/origin-cli:latest
+      workingDir: $(workspaces.source.path)
+      env:
+        - { name: APP_NAME, value: $(params.APP_NAME) }
+        - { name: NAMESPACE, value: $(params.NAMESPACE) }
+        - { name: APPLICATION, value: $(params.APPLICATION) }
+        - { name: ARGOCD_NS, value: $(params.ARGOCD_NAMESPACE) }
+        - { name: REPORT_URL, value: $(params.REPORT_URL) }
+        - { name: SYNC_TIMEOUT, value: $(params.SYNC_TIMEOUT) }
+      script: |
+        #!/bin/bash
+        set -u
+        RESULT="$(results.decision.path)"
+        GATE_FILE="target/test-report/release-gate.json"
+
+        if ! oc get application "$APPLICATION" -n "$ARGOCD_NS" >/dev/null 2>&1; then
+          echo "SKIP: ArgoCD の Application '$APPLICATION' ($ARGOCD_NS) が、見つかりません。リリースは、行いません。"
+          echo -n "skipped" > "$RESULT"
+          exit 0
+        fi
+
+        # ── ビルドしたイメージの digest (candidate をテストしたものと、同じイメージ) ──
+        DIGEST=$(oc get istag "${APP_NAME}:latest" -n "$NAMESPACE" -o jsonpath='{.image.metadata.name}' 2>/dev/null)
+        if [ -z "$DIGEST" ]; then
+          echo "SKIP: ImageStreamTag ${APP_NAME}:latest が、見つかりません。リリースは、行いません。"
+          echo -n "skipped" > "$RESULT"
+          exit 0
+        fi
+        REPO="image-registry.openshift-image-registry.svc:5000/${NAMESPACE}/${APP_NAME}"
+        IMAGE="${REPO}@${DIGEST}"
+        echo "リリース候補のイメージ: $IMAGE"
+
+        # ── 品質ゲートの結果。ファイルが無い・読めないときは、不合格として扱う (安全側) ──
+        GATE=failed
+        if [ -f "$GATE_FILE" ] && grep -Eq '"release_ok"[[:space:]]*:[[:space:]]*true' "$GATE_FILE"; then
+          GATE=passed
+        fi
+        echo "品質ゲート: $GATE"
+        [ -f "$GATE_FILE" ] && cat "$GATE_FILE"
+
+        # ── Application に、イメージと結果を設定する (Sync は、まだ行わない) ──
+        oc patch application "$APPLICATION" -n "$ARGOCD_NS" --type=merge -p "{
+          \"metadata\":{\"annotations\":{
+            \"quarkusdroneshop.io/quality-gate\":\"${GATE}\",
+            \"quarkusdroneshop.io/candidate-image\":\"${IMAGE}\",
+            \"quarkusdroneshop.io/report-url\":\"${REPORT_URL}\"}},
+          \"spec\":{\"source\":{\"kustomize\":{\"images\":[\"${REPO}=${IMAGE}\"]}}}
+        }" || { echo "ERROR: Application の更新に失敗しました"; exit 1; }
+
+        if [ "$GATE" != "passed" ]; then
+          echo "================================================================"
+          echo " 品質ゲートを通っていません。自動では、リリースしません。"
+          echo " レポートを確認し、リリースしてよいときは、ArgoCD の画面で Sync してください。"
+          echo " Application: $APPLICATION ($ARGOCD_NS)   レポート: $REPORT_URL"
+          echo "================================================================"
+          echo -n "waiting-for-approval" > "$RESULT"
+          exit 0
+        fi
+
+        # ── 品質ゲートを通ったので、Sync を実行する (人の承認は、不要) ──
+        # 直前の Sync が、まだ動いているときは、終わるのを待つ
+        oc patch application "$APPLICATION" -n "$ARGOCD_NS" --type=merge -p '{"operation":null}' >/dev/null 2>&1 || true
+        oc patch application "$APPLICATION" -n "$ARGOCD_NS" --type=merge -p '{
+          "operation":{
+            "initiatedBy":{"username":"tekton-quality-gate"},
+            "sync":{"syncOptions":["ServerSideApply=true","PruneLast=true"]}
+          }}' || { echo "ERROR: Sync の開始に失敗しました"; exit 1; }
+        echo "Sync を開始しました。完了を待ちます (最大 ${SYNC_TIMEOUT} 秒)"
+
+        END=$(( $(date +%s) + SYNC_TIMEOUT ))
+        while [ "$(date +%s)" -lt "$END" ]; do
+          PHASE=$(oc get application "$APPLICATION" -n "$ARGOCD_NS" -o jsonpath='{.status.operationState.phase}' 2>/dev/null)
+          SYNC=$(oc get application "$APPLICATION" -n "$ARGOCD_NS" -o jsonpath='{.status.sync.status}' 2>/dev/null)
+          HEALTH=$(oc get application "$APPLICATION" -n "$ARGOCD_NS" -o jsonpath='{.status.health.status}' 2>/dev/null)
+          echo "  operation=$PHASE sync=$SYNC health=$HEALTH"
+          case "$PHASE" in
+            Succeeded)
+              if [ "$SYNC" = "Synced" ] && [ "$HEALTH" = "Healthy" ]; then
+                echo "リリース完了: $IMAGE"
+                echo -n "auto-synced" > "$RESULT"
+                exit 0
+              fi ;;
+            Failed|Error)
+              echo "ERROR: Sync に失敗しました"
+              oc get application "$APPLICATION" -n "$ARGOCD_NS" -o jsonpath='{.status.operationState.message}'; echo
+              exit 1 ;;
+          esac
+          sleep 10
+        done
+        echo "ERROR: ${SYNC_TIMEOUT} 秒たっても、Sync が完了しません"
+        exit 1
