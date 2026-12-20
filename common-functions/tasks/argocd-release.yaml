@@ -37,6 +37,8 @@ spec:
   results:
     - name: decision
       description: auto-synced / waiting-for-approval / skipped
+    - name: argocd-url
+      description: ArgoCD の画面の、Application の URL (Route が読めないときは、空)
   steps:
     - name: release
       image: quay.io/openshift/origin-cli:latest
@@ -52,12 +54,22 @@ spec:
         #!/bin/bash
         set -u
         RESULT="$(results.decision.path)"
+        URL_RESULT="$(results.argocd-url.path)"
+        : > "$URL_RESULT"
         GATE_FILE="target/test-report/release-gate.json"
 
         if ! oc get application "$APPLICATION" -n "$ARGOCD_NS" >/dev/null 2>&1; then
           echo "SKIP: ArgoCD の Application '$APPLICATION' ($ARGOCD_NS) が、見つかりません。リリースは、行いません。"
           echo -n "skipped" > "$RESULT"
           exit 0
+        fi
+
+        # ── ArgoCD の画面の URL。Route が読めないときは、表示しないだけで、リリースの処理は、続ける ──
+        ARGOCD_HOST=$(oc get route openshift-gitops-server -n "$ARGOCD_NS" -o jsonpath='{.spec.host}' 2>/dev/null)
+        ARGOCD_URL=""
+        if [ -n "$ARGOCD_HOST" ]; then
+          ARGOCD_URL="https://${ARGOCD_HOST}/applications/${ARGOCD_NS}/${APPLICATION}"
+          echo -n "$ARGOCD_URL" > "$URL_RESULT"
         fi
 
         # ── ビルドしたイメージの digest (candidate をテストしたものと、同じイメージ) ──
@@ -92,7 +104,9 @@ spec:
           echo "================================================================"
           echo " 品質ゲートを通っていません。自動では、リリースしません。"
           echo " レポートを確認し、リリースしてよいときは、ArgoCD の画面で Sync してください。"
-          echo " Application: $APPLICATION ($ARGOCD_NS)   レポート: $REPORT_URL"
+          echo " Application: $APPLICATION ($ARGOCD_NS)"
+          echo " ArgoCD (Sync はここ): ${ARGOCD_URL:-(Route が読めません。ArgoCD の画面で、Application を探してください)}"
+          echo " レポート: $REPORT_URL"
           echo "================================================================"
           echo -n "waiting-for-approval" > "$RESULT"
           exit 0
@@ -118,6 +132,7 @@ spec:
             Succeeded)
               if [ "$SYNC" = "Synced" ] && [ "$HEALTH" = "Healthy" ]; then
                 echo "リリース完了: $IMAGE"
+                echo "ArgoCD (確認はここ): ${ARGOCD_URL:-(Route が読めません)}"
                 echo -n "auto-synced" > "$RESULT"
                 exit 0
               fi ;;
