@@ -106,7 +106,7 @@ YAML
 
 ## HOME Office (Backoffice)
 **quarkusdroneshop-homeoffice-ui tekton pipeline**  
-[quarkusdroneshop-homeoffice-ui](quarkusdroneshop-homeoffice-ui/README.md)
+[quarkusdroneshop-homeoffice-ui](https://github.com/quarkusdroneshop/quarkusdroneshop-homeoffice-ui/blob/main/pipeline/quarkusdroneshop-homeoffice-ui/README.md) (リポジトリの中に移しました)
 
 **homeoffice-backend tekton pipeline**  
 [homeoffice-backend](homeoffice-backend/README.md)
@@ -118,16 +118,16 @@ YAML
 ## Store front microservices  
 
 **quarkusdroneshop-qdca10 tekton pipeline**  
-[quarkusdroneshop-qdca10](quarkusdroneshop-qdca10/README.md)
+[quarkusdroneshop-qdca10](https://github.com/quarkusdroneshop/quarkusdroneshop-qdca10/blob/main/pipeline/quarkusdroneshop-qdca10/README.md) (リポジトリの中に移しました)
 
 **quarkusdroneshop-counter tekton pipeline**  
-[quarkusdroneshop-counter](quarkusdroneshop-counter/README.md)
+[quarkusdroneshop-counter](https://github.com/quarkusdroneshop/quarkusdroneshop-counter/blob/main/pipeline/quarkusdroneshop-counter/README.md) (リポジトリの中に移しました)
 
 **quarkusdroneshop-qdca10pro tekton pipeline**  
-[quarkusdroneshop-qdca10pro](quarkusdroneshop-qdca10pro/README.md)
+[quarkusdroneshop-qdca10pro](https://github.com/quarkusdroneshop/quarkusdroneshop-qdca10pro/blob/main/pipeline/quarkusdroneshop-qdca10pro/README.md) (リポジトリの中に移しました)
 
 **quarkusdroneshop-web tekton pipeline**   
-[quarkusdroneshop-web](quarkusdroneshop-web/README.md)
+[quarkusdroneshop-web](https://github.com/quarkusdroneshop/quarkusdroneshop-web/blob/main/pipeline/quarkusdroneshop-web/README.md) (リポジトリの中に移しました)
 
 ## RHEL Edge Pipelines
 **quarkusdroneshop-majestic-monolith tekton pipeline**   
