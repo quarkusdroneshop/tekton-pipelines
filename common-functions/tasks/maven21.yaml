@@ -21,7 +21,7 @@ spec:
       optional: true
   steps:
     - name: mvn
-      image: image-registry.openshift-image-registry.svc:5000/quarkusdroneshop-cicd/openjdk-21:latest
+      image: registry.access.redhat.com/ubi9/openjdk-21
       workingDir: $(workspaces.source.path)/$(params.CONTEXT_DIR)
       script: |
         #!/bin/sh

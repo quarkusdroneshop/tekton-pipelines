@@ -22,7 +22,7 @@ spec:
       description: ソースコードワークスペース
   steps:
     - name: npm-install
-      image: image-registry.openshift-image-registry.svc:5000/quarkusdroneshop-cicd/nodejs-20:latest
+      image: registry.access.redhat.com/ubi8/nodejs-20:latest
       workingDir: $(workspaces.source.path)/$(params.CONTEXT_DIR)
       env:
         - name: NODE_ENV
@@ -37,7 +37,7 @@ spec:
         npm install --legacy-peer-deps
 
     - name: npm-test
-      image: image-registry.openshift-image-registry.svc:5000/quarkusdroneshop-cicd/nodejs-20:latest
+      image: registry.access.redhat.com/ubi8/nodejs-20:latest
       workingDir: $(workspaces.source.path)/$(params.CONTEXT_DIR)
       env:
         - name: NODE_ENV

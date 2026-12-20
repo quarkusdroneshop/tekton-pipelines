@@ -58,10 +58,10 @@ spec:
       default: "docker.io/tufin/oasdiff:latest"
     - name: GIT_IMAGE
       type: string
-      default: "image-registry.openshift-image-registry.svc:5000/quarkusdroneshop-cicd/git:latest"
+      default: "registry.access.redhat.com/hi/git:latest"
     - name: PYTHON_IMAGE
       type: string
-      default: "image-registry.openshift-image-registry.svc:5000/quarkusdroneshop-cicd/python-311:latest"
+      default: "registry.access.redhat.com/ubi9/python-311:latest"
   workspaces:
     - name: source
       description: clone 済みリポジトリ (BASE_REVISION を含む深さが必要)

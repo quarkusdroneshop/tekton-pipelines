@@ -38,7 +38,7 @@ spec:
       description: "true: 送信せずイベント JSON をログに出す (Secret も不要)。受け口が未整備の確認用"
     - name: PYTHON_IMAGE
       type: string
-      default: "image-registry.openshift-image-registry.svc:5000/quarkusdroneshop-cicd/python-311:latest"
+      default: "registry.access.redhat.com/ubi9/python-311:latest"
   workspaces:
     - name: source
       description: api-change-detect と同じワークスペース
