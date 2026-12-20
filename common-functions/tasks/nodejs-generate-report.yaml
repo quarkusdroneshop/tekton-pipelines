@@ -27,7 +27,7 @@ spec:
         name: nodejs-report-script
   steps:
     - name: generate
-      image: registry.access.redhat.com/ubi8/python-311:latest
+      image: image-registry.openshift-image-registry.svc:5000/quarkusdroneshop-cicd/python-311-ubi8:latest
       workingDir: $(workspaces.source.path)/$(params.CONTEXT_DIR)
       volumeMounts:
         - name: report-script

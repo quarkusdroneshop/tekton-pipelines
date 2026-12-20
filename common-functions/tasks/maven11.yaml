@@ -18,7 +18,7 @@ spec:
       description: The workspace containing the Maven project.
   steps:
     - name: mvn
-      image: registry.access.redhat.com/ubi8/openjdk-11
+      image: image-registry.openshift-image-registry.svc:5000/quarkusdroneshop-cicd/openjdk-11:latest
       workingDir: $(workspaces.source.path)/$(params.CONTEXT_DIR)
       script: |
         #!/bin/sh
