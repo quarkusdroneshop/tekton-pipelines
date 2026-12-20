@@ -37,7 +37,9 @@ spec:
       default: "true"
     - name: gitInitImage
       type: string
-      default: "registry.access.redhat.com/hi/git:latest"
+      # Red Hat のレジストリ (registry.access.redhat.com/hi/git) は、署名サーバーの障害 (HTTP 500) で、取得に失敗することがあるため、
+      # 署名サーバーを使わない alpine/git を使う。alpine には bash が無いので、スクリプトは、POSIX の sh で書く
+      default: "docker.io/alpine/git:latest"
   results:
     - name: commit
       description: Checked out commit SHA
@@ -48,13 +50,13 @@ spec:
       image: $(params.gitInitImage)
       workingDir: $(workspaces.output.path)
       script: |
-        #!/usr/bin/env bash
+        #!/bin/sh
         set -eu
-        if [[ "$(params.verbose)" == "true" ]]; then
+        if [ "$(params.verbose)" = "true" ]; then
           set -x
         fi
         CHECKOUT_DIR="$(workspaces.output.path)/$(params.subdirectory)"
-        if [[ "$(params.deleteExisting)" == "true" ]]; then
+        if [ "$(params.deleteExisting)" = "true" ]; then
           chmod -R 777 "${CHECKOUT_DIR}" 2>/dev/null || true
           rm -rf "${CHECKOUT_DIR}" || true
         fi
@@ -66,7 +68,7 @@ spec:
         git config --global --add safe.directory "${CHECKOUT_DIR}"
         cd "${CHECKOUT_DIR}"
         RESULT_SHA="$(git rev-parse HEAD)"
-        if [[ -n "$(params.revision)" ]]; then
+        if [ -n "$(params.revision)" ]; then
           git checkout "$(params.revision)"
         fi
         RESULT_SHA="$(git rev-parse HEAD)"
