@@ -37,11 +37,9 @@ spec:
       default: "true"
     - name: gitInitImage
       type: string
-      # 各サイトの内部レジストリのミラー (ImageStream git)。外部の署名サーバー (registry.access.redhat.com の sigstore が HTTP 500 を返す)
-      # や、Docker Hub のレート制限に、依存しないため。ミラーは、次で作る (各サイトの quarkusdroneshop-cicd):
-      #   oc import-image git:latest --from=registry.access.redhat.com/hi/git:latest --confirm --reference-policy=local -n quarkusdroneshop-cicd
-      # スクリプトは、POSIX の sh で書く (bash に頼らない)
-      default: "image-registry.openshift-image-registry.svc:5000/quarkusdroneshop-cicd/git:latest"
+      # Red Hat のレジストリ (registry.access.redhat.com/hi/git) は、署名サーバーの障害 (HTTP 500) で、取得に失敗することがあるため、
+      # 署名サーバーを使わない alpine/git を使う。alpine には bash が無いので、スクリプトは、POSIX の sh で書く
+      default: "docker.io/alpine/git:latest"
   results:
     - name: commit
       description: Checked out commit SHA
