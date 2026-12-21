@@ -132,3 +132,10 @@ finally の notify は失敗時も実行されるため、ブロックされた�
 - 浅い clone (`clone-depth=50`) のため、比較元が深い場合は `git fetch --depth=1 origin <SHA>` で補う。取れなければ `initial` 扱い。
 - OpenAPI を自動生成する Quarkus の場合、`SPEC_PATHS` を `target/classes/META-INF/openapi/openapi.yaml` 等に変える、または build ステップを前段に足す必要がある。
 - 意味の変更 (単位・状態コードの意味) は差分に出ない。PR テンプレートの申告欄で補う。
+
+## FeedbackEvent の送信 (ガードレール昇格用)
+
+`api-change-notify` は、検知の失敗 (`GATE-API-DETECT-FAILED`) と、非互換で CI がブロックした場合 (`GATE-API-BREAKING-BLOCKED`) を、Datamesh Console の `/api/watch/feedback` にも送る。
+送信先は Secret `approval-flow-endpoint` の `url` (`…/api/watch/api-change`) から導く。同じ失敗が 30 日以内に 3 回起きると、Console に昇格候補 (`rule_promotion`) の提案が出る。
+- 要約は固定文で、仕様書由来の文字列は送らない。送信に失敗しても Task は失敗にしない。
+- 止めるときは Task のパラメータ `FEEDBACK=false`。`dry-run=true` のときはログに出すだけ。

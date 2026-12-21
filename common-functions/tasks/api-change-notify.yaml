@@ -36,6 +36,10 @@ spec:
       type: string
       default: "false"
       description: "true: 送信せずイベント JSON をログに出す (Secret も不要)。受け口が未整備の確認用"
+    - name: FEEDBACK
+      type: string
+      default: "true"
+      description: "true: 検知の失敗・非互換でのブロックを、Datamesh Console の FeedbackEvent (/api/watch/feedback) にも送る。同じ失敗が繰り返されるとガードレール昇格の候補になる。送信に失敗しても Task は失敗にしない"
     - name: PYTHON_IMAGE
       type: string
       default: "registry.access.redhat.com/ubi9/python-311:latest"
@@ -57,6 +61,8 @@ spec:
           value: $(params.PIPELINERUN_NAME)
         - name: DRY_RUN
           value: $(params.DRY_RUN)
+        - name: FEEDBACK
+          value: $(params.FEEDBACK)
         - name: ENDPOINT_URL
           valueFrom:
             secretKeyRef:
@@ -87,9 +93,41 @@ spec:
             print("変更なし: 送信をスキップします")
             sys.exit(0)
 
-        if os.environ.get("DRY_RUN", "false").lower() == "true":
+        dry = os.environ.get("DRY_RUN", "false").lower() == "true"
+
+        def feedback_event():
+            """検証ゲートの失敗だけを FeedbackEvent にする。要約は固定文 (仕様書由来の文字列は入れない)。"""
+            ct, st = event.get("changeType"), event.get("pipelineStatus")
+            if ct == "detect-failed":
+                rule, msg = "GATE-API-DETECT-FAILED", "API 変更の検知 (CI) が失敗した"
+            elif ct == "breaking" and st == "Failed":
+                rule, msg = "GATE-API-BREAKING-BLOCKED", "非互換な API 変更で CI がブロックした"
+            else:
+                return None
+            return {"category": "ci_gate_failure", "ruleOrGateId": rule, "severity": "high" if ct == "breaking" else "medium",
+                    "dataProduct": event.get("app", ""), "summary": msg, "artifactRef": "pipelinerun:" + str(event.get("pipelineRun") or os.environ.get("PIPELINERUN_NAME", ""))}
+
+        def send_feedback(url, token):
+            fb = feedback_event()
+            if not fb or os.environ.get("FEEDBACK", "true").lower() != "true":
+                return
+            if dry:
+                print("DRY_RUN: FeedbackEvent を表示します"); print(json.dumps(fb, ensure_ascii=False)); return
+            # 送信先は api-change の URL と同じホスト (…/api/watch/api-change → …/api/watch/feedback)
+            furl = url.rsplit("/api/watch/", 1)[0] + "/api/watch/feedback" if "/api/watch/" in url else ""
+            if not furl:
+                print("feedback: 送信先を決められないためスキップします"); return
+            try:
+                r = urllib.request.Request(furl, data=json.dumps(fb, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                if token: r.add_header("X-Console-Token", token)
+                with urllib.request.urlopen(r, timeout=15) as res: print("feedback sent:", res.status, fb["ruleOrGateId"])
+            except Exception as e:
+                print("WARN: feedback の送信に失敗 (無視します):", e)
+
+        if dry:
             print("DRY_RUN: 送信せずにイベントを表示します")
             print(json.dumps(event, ensure_ascii=False, indent=2))
+            send_feedback("", "")
             sys.exit(0)
 
         if not os.environ.get("ENDPOINT_URL"):
@@ -108,3 +146,4 @@ spec:
 
         with urllib.request.urlopen(req, timeout=30) as res:
             print("sent:", res.status, event.get("app"), event.get("changeType"))
+        send_feedback(os.environ["ENDPOINT_URL"], token)
