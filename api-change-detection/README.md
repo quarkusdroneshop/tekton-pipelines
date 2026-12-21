@@ -54,17 +54,17 @@ Developer Hub のテンプレート (`developerhub-skeleton`) が、新しいア
 |---|---|
 | 雛形 | `src/main/resources/META-INF/openapi.yaml` と SmallRye OpenAPI を最初から含める (検知の条件に一致する) |
 | `api-change-webhook` | GitHub の Webhook (push) を、この EventListener の Route に登録する (`github:webhook`) |
-| `notify-console` | Datamesh Console に「新しいアプリ」を承認待ちで送る (`POST /api/watch/app-candidate`)。マップへの追加は、承認してから |
 
-Developer Hub の設定 (`secrets-rhdh.yaml`) に、次の 3 つが要る。
+Console への通知は、テンプレートからは送らない。変更の通知 (api-change) が届くのを待つ。
+
+Developer Hub の設定 (`secrets-rhdh.yaml`) に、次の 2 つが要る。
 
 | キー | 内容 |
 |---|---|
 | `API_CHANGE_HOOK_URL` | `oc -n quarkusdroneshop-cicd get route api-change-listener` の URL (https://…) |
 | `API_CHANGE_WEBHOOK_SECRET` | `webhook-secret` の `secret` と同じ値 |
-| `DATAMESH_CONSOLE_API_TOKEN` | Console の `APPS_API_TOKEN` |
 
-`API_CHANGE_HOOK_URL` が空なら、Webhook の登録は飛ばす。Console への送信は、失敗してもアプリの作成を止めない。
+`API_CHANGE_HOOK_URL` が空なら、Webhook の登録は飛ばす。
 GitHub のトークンには、Webhook を作る権限 (`admin:repo_hook`) が要る。
 
 ## 1アプリで試す (最初の一歩)
