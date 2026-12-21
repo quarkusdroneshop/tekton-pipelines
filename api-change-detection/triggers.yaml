@@ -105,3 +105,21 @@ spec:
         - ref: api-change-push-binding
       template:
         ref: api-change-template
+---
+# GitHub の Webhook の宛先。EventListener の Service (el-api-change-listener) を、TLS 付きで外に出す。
+# スキャフォールド (developerhub-skeleton) は、この Route の URL を Webhook に登録する (Developer Hub の API_CHANGE_HOOK_URL)。
+# 署名 (webhook-secret) で検証するので、Route 自体は誰でも到達できるが、署名の無い要求は弾かれる。
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: api-change-listener
+  namespace: quarkusdroneshop-cicd
+spec:
+  to:
+    kind: Service
+    name: el-api-change-listener
+  port:
+    targetPort: http-listener
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
