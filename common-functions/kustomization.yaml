@@ -2,8 +2,6 @@ resources:
 - pvc/maven-cache-pvc.yaml
 - rbac/pipeline-edit-demo-rolebinding.yaml
 - tasks/git-clone.yaml
-- tasks/maven11.yaml
-- tasks/maven17.yaml
 - tasks/maven21.yaml
 - tasks/maven25.yaml
 - tasks/push-app.yaml
