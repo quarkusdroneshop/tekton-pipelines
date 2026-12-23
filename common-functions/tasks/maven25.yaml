@@ -1,0 +1,35 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: maven-no-settings25
+  namespace: quarkusdroneshop-cicd
+spec:
+  description: Run Maven build without using custom settings.xml
+  params:
+    - name: GOALS
+      description: Maven goals to run
+      type: string
+    - name: CONTEXT_DIR
+      description: Directory containing the Maven project
+      type: string
+      default: "."
+  workspaces:
+    - name: source
+      description: The workspace containing the Maven project.
+    - name: maven-cache
+      description: Maven local repository cache (.m2) to avoid repeated downloads
+      optional: true
+  steps:
+    - name: mvn
+      image: registry.access.redhat.com/ubi9/openjdk-25
+      workingDir: $(workspaces.source.path)/$(params.CONTEXT_DIR)
+      script: |
+        #!/bin/sh
+        echo "Running mvn $(params.GOALS)"
+        if [ "$(workspaces.maven-cache.bound)" = "true" ]; then
+          REPO_DIR="$(workspaces.maven-cache.path)/repository"
+          mkdir -p "${REPO_DIR}"
+          mvn $(params.GOALS) -Dmaven.repo.local="${REPO_DIR}"
+        else
+          mvn $(params.GOALS)
+        fi
