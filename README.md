@@ -133,6 +133,17 @@ YAML
 **quarkusdroneshop-majestic-monolith tekton pipeline**   
 [quarkusdroneshop-majestic-monolith](quarkusdroneshop-majestic-monolith/README.md)
 
+## 共通の Maven Task
+
+`common-functions/tasks/` にあります。アプリの Java の版に合わせて使います。
+
+| Task 名 | ファイル | 用途 |
+|---|---|---|
+| `maven-no-settings25` | `maven25.yaml` | JDK 25 のビルドとテスト |
+| `maven-playwright25` | `maven25-playwright.yaml` | JDK 25 で Playwright の E2E テスト (ブラウザ込み) |
+
+JDK 21 用は `maven21.yaml`、`maven21-playwright.yaml` です。
+
 ## Pipeline の構成
 
                          GitHub Repository
